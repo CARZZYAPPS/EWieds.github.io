@@ -57,6 +57,7 @@ async function fetchMine() {
 
 const COLORS = { chassidish: "#f2b632", chabad: "#3fbf7f", litvish: "#5aa2ff", sefardi: "#ee6b52" };
 const money = n => "$" + Math.round(n).toLocaleString("en-US");
+const votes = n => Math.round(n).toLocaleString("en-US");
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 export function svg(r) {
@@ -66,7 +67,7 @@ export function svg(r) {
     const y = top + i * rowH, d = r.sides[s.k].d, w = teamTotal ? (d / teamTotal) * 540 : 0;
     const lead = r.leader === s.k ? `<text x="${30 + 200}" y="${y + 22}" font-size="13" font-weight="700" fill="${COLORS[s.k]}">LEADING</text>` : "";
     return `<text x="30" y="${y + 22}" font-size="24" font-weight="700" fill="#f4efe4">${s.n}</text>${lead}
-<text x="570" y="${y + 22}" font-size="24" font-weight="700" fill="#f4efe4" text-anchor="end">${money(d)}</text>
+<text x="570" y="${y + 22}" font-size="24" font-weight="700" fill="#f4efe4" text-anchor="end">${votes(d)}</text>
 <rect x="30" y="${y + 34}" width="540" height="10" rx="5" fill="#2b3b5c"/>
 <rect x="30" y="${y + 34}" width="${Math.max(w, d > 0 ? 6 : 0).toFixed(1)}" height="10" rx="5" fill="${COLORS[s.k]}"/>`;
   }).join("\n");
@@ -87,10 +88,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const r = tally(mine);
   try {
     const old = JSON.parse(readFileSync(join(here, "scores.json"), "utf8"));
-    if (JSON.stringify(old.sides) === JSON.stringify(r.sides) && old.donors === r.donors && old.goal === GOAL && old.bonusGoal === BONUS_GOAL) { console.log("no change"); process.exit(0); }
+    if (JSON.stringify(old.sides) === JSON.stringify(r.sides) && old.donors === r.donors && old.goal === GOAL && old.bonusGoal === BONUS_GOAL && old.fmt === 2) { console.log("no change"); process.exit(0); }
   } catch {}
   r.updated = new Date().toLocaleString("en-US", { timeZone: "America/New_York", dateStyle: "medium", timeStyle: "short" }) + " ET";
-  r.goal = GOAL; r.bonusGoal = BONUS_GOAL; r.multiplier = MULTIPLIER;
+  r.goal = GOAL; r.bonusGoal = BONUS_GOAL; r.fmt = 2; r.multiplier = MULTIPLIER;
   writeFileSync(join(here, "scores.json"), JSON.stringify(r, null, 2));
   writeFileSync(join(here, "scoreboard.svg"), svg(r));
   console.log("ok", r.total, r.leader);

@@ -100,6 +100,7 @@ var SIDES = [
   { k: 'chassidish', n: 'Chassidish' }, { k: 'chabad', n: 'Chabad' },
   { k: 'litvish', n: 'Litvish' }, { k: 'sefardi', n: 'Sefardi' }
 ];
+function votes(n) { return Math.round(Number(n)).toLocaleString('en-US'); }
 function money(n) { return '$' + Math.round(Number(n)).toLocaleString('en-US'); }
 function el(tag, cls, text) { var x = document.createElement(tag); if (cls) x.className = cls; if (text !== undefined) x.textContent = text; return x; }
 
@@ -115,7 +116,7 @@ function render(R) {
       seg.style.setProperty('--w', (d / teamTotal * 100) + '%');
       tug.appendChild(seg);
     });
-    tug.setAttribute('aria-label', 'Vote split: ' + SIDES.map(function (s) { return s.n + ' ' + money(R.sides[s.k].d); }).join(', '));
+    tug.setAttribute('aria-label', 'Vote split: ' + SIDES.map(function (s) { return s.n + ' ' + votes(R.sides[s.k].d); }).join(', '));
     var lead = SIDES.filter(function (s) { return s.k === R.leader; })[0];
     cap.textContent = lead ? lead.n + ' leads.' : 'Tied at the top.';
   } else {
@@ -131,7 +132,7 @@ function render(R) {
     var nm = el('div', 'name'); nm.appendChild(el('span', '', name));
     if (!quiet && R.leader === k) nm.appendChild(el('span', 'pill', 'Leading'));
     row.appendChild(nm);
-    row.appendChild(el('div', 'amt', money(d)));
+    row.appendChild(el('div', 'amt', votes(d)));
     var gifts = n === 1 ? '1 gift' : n + ' gifts';
     var share = quiet ? '' : (teamTotal > 0 ? Math.round(d / teamTotal * 100) + '% of votes · ' : '');
     row.appendChild(el('div', 'meta', share + gifts));
