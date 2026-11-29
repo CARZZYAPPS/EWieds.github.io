@@ -1,8 +1,8 @@
 {
   "sides": {
     "chassidish": {
-      "d": 324,
-      "n": 1
+      "d": 5724,
+      "n": 2
     },
     "chabad": {
       "d": 0,
@@ -17,14 +17,14 @@
       "n": 0
     },
     "other": {
-      "d": 798,
-      "n": 4
+      "d": 960,
+      "n": 5
     }
   },
-  "total": 1122,
-  "donors": 5,
+  "total": 6684,
+  "donors": 7,
   "leader": "chassidish",
-  "updated": "Nov 27, 2026, 1:50 PM ET",
+  "updated": "Nov 29, 2026, 1:32 PM ET",
   "goal": 25000,
   "bonusGoal": 30000,
   "multiplier": 3
