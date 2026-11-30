@@ -9,22 +9,22 @@
       "n": 0
     },
     "litvish": {
-      "d": 0,
-      "n": 0
+      "d": 258,
+      "n": 2
     },
     "sefardi": {
       "d": 0,
       "n": 0
     },
     "other": {
-      "d": 960,
-      "n": 5
+      "d": 4392,
+      "n": 16
     }
   },
-  "total": 6684,
-  "donors": 7,
+  "total": 10374,
+  "donors": 20,
   "leader": "chassidish",
-  "updated": "Nov 29, 2026, 1:36 PM ET",
+  "updated": "Nov 30, 2026, 5:54 PM ET",
   "goal": 25000,
   "bonusGoal": 30000,
   "fmt": 2,
