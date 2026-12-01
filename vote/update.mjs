@@ -15,7 +15,7 @@ const OVERRIDES = { 4311599: "chassidish" };
 export const SIDES = [
   { k: "chassidish", n: "Chassidish", re: /chass?id|hass?id|chusid|chasid/i },
   { k: "chabad",     n: "Chabad",     re: /chabad|lubavitch|lubavich/i },
-  { k: "litvish",    n: "Litvish",    re: /litv|litt?vak|yeshivish|misnag/i },
+  { k: "litvish",    n: "Litvish",    re: /litv|litt?vak|yeshivish|misnag|ashk[ei]?naz/i },
   { k: "sefardi",    n: "Sefardi",    re: /se[fp]h?a?r?a?d|sfard|mizrachi/i },
 ];
 
