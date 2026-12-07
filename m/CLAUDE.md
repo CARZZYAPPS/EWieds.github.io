@@ -3,6 +3,7 @@
 ## Git
 - Always commit and push directly to the `main` branch. Never create or push to any other branch unless I explicitly ask.
 - If a session starts on a different branch, switch to `main` (`git checkout main && git pull`) before committing.
+- The repo moved to `https://github.com/CARZZYAPPS/carzzyapps.git`. If `origin` still points to the old `carzzyapps.github.io` URL, update it: `git remote set-url origin https://github.com/CARZZYAPPS/carzzyapps.git`.
 
 ## Shared auth scripts
 - Pages import `/auth/google.js`, `/auth/username.js` and `/auth/password-rules.js` with a version tag (e.g. `/auth/google.js?v=2`) so browsers don't use a stale cached copy. When you change one of these files, bump the `?v=` number everywhere it's imported (including inside `google.js`).
@@ -17,3 +18,6 @@
 - Server-side code goes in `worker/index.js`; only `/api/*` requests run it. Secrets go in Cloudflare (`npx wrangler secret put NAME`), never in the repo.
 - Repo-only files (docs, Firebase config, worker code) are listed under `exclude:` in `_config.yml` so they aren't published.
 - Link to pages with site-relative paths (`/mastermind/`), not `carzzyapps.github.io` URLs.
+- `admin.carzzyapps.com` uses a separate Firebase project: never share sign-in with it (excluded in `nav-bar.js` and `worker/shared-session.js`).
+- Subdomains are separate repos with their own Workers: `admin`, `support` (CARZZYAPPS org) and `code` (CarzzyCoder). `support` builds with Jekyll and copies `_includes/navbar.html` and `site-footer.html` from this repo when it builds; `.github/workflows/update-subdomains.yml` starts that build whenever either changes, and loads `https://www.carzzyapps.com/nav-bar.js`, so keep `nav-bar.js` working when loaded from another origin (use `CZ_SITE` for links and redirects to the main site).
+- Sign-in is shared across subdomains (`worker/shared-session.js` + the shared-session code in `nav-bar.js`). The navbar's name/photo go in the `cz_nav` cookie so subdomains can show them instantly. After a shared sign-in, only www pages reload; a subdomain page with its own Firebase should add `<meta name="cz-reload-on-shared-sign-in">` or listen for the `cz-shared-sign-in` event.
