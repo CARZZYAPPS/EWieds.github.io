@@ -20,6 +20,7 @@ export const SIM = {
 
     this.scriptEvents(dt);
     if (P.ended) return;
+    if (this.pendingAutoSwitch) { this.pendingAutoSwitch = false; if (this.ballTeam() !== this.userTeam) this.switchToBall(); }
     this.userActions(dt);
     if (P.ended) return;
     for (const b of this.bodies) this.think(b, dt);
@@ -156,18 +157,21 @@ export const SIM = {
     if (this.userTeam < 0) return;
     const c = this.controlled;
     const pr = inp.pressed;
-    // auto-switch to the nearest defender
-    if ((pr.has("switch") || pr.has("cycle")) && this.ballTeam() !== this.userTeam) {
-      const target = this.ball.holder || this.ball;
-      let best = null, bd = 1e9;
-      for (const b of this.teamBodies(this.userTeam)) {
-        if (b.state === "down" || b === c) continue;
-        const d = dist(b.x, b.z, target.x, target.z) + (b.engaged ? 3 : 0);
-        if (d < bd) { bd = d; best = b; }
-      }
-      if (best) { this.setControl(best); this.emit({ t: "switch" }); }
+    const defending = this.ballTeam() !== this.userTeam;
+    // switch to the defender nearest the ball
+    if ((pr.has("switch") || pr.has("cycle")) && defending) { this.switchToBall(); return; }
+    // mouse: click one of your players to take him over
+    const ms = inp.mouse;
+    if (ms?.clicked && defending) {
+      const mine = this.clickedPlayer(ms, this.userTeam);
+      if (mine && mine !== c) { this.setControl(mine); this.emit({ t: "switch" }); return; }
     }
     if (!c) return;
+    // auto-switch: your defender is stuck on a blocker
+    if (this.autoSwitch && defending && c.engaged && this.ball.holder) {
+      c.stuckT = (c.stuckT || 0) + dt;
+      if (c.stuckT > 0.8) { c.stuckT = 0; this.switchToBall(); return; }
+    } else c.stuckT = 0;
     // passing
     if (P.kind === "scrimmage" && c === P.passer && c.hasBall && !P.thrown && !P.crossedLOS && P.receivers.length) {
       for (let k = 1; k <= 5; k++) {
@@ -178,9 +182,23 @@ export const SIM = {
         const rec = P.receivers.find((b) => b.key === this.throwKey.k);
         this.throwKey = null;
         if (rec && rec.state !== "down") {
-          const bullet = clamp((hold - 0.05) / 0.3, 0, 1);
+          const bullet = 1 - clamp((hold - 0.05) / 0.3, 0, 1); // tap = bullet, hold = lob
           const lead = 2.6;
           this.throwPass(c, rec, { bullet, leadX: inp.mx * lead, leadZ: inp.mz * lead });
+          return;
+        }
+      }
+      // mouse: click a receiver to throw to him (quick click = bullet, hold = lob)
+      const ms = inp.mouse;
+      if (ms?.clicked) {
+        const r = this.clickedPlayer(ms, c.team);
+        if (r && r.key && P.receivers.includes(r)) this.mouseThrow = { rec: r, t: P.t };
+      }
+      if (this.mouseThrow && !ms?.held) {
+        const { rec, t } = this.mouseThrow;
+        this.mouseThrow = null;
+        if (rec.state !== "down") {
+          this.throwPass(c, rec, { bullet: 1 - clamp((P.t - t - 0.05) / 0.3, 0, 1), leadX: inp.mx * 2.6, leadZ: inp.mz * 2.6 });
           return;
         }
       }
@@ -209,14 +227,51 @@ export const SIM = {
     // receiving a kick: fair catch / kneel
     if (pr.has("giveup") && c.role?.type === "returner") { c.role.fair = true; this.emit({ t: "fair" }); }
     // defense or receiver without the ball
+    // SPACE does the obvious thing: jump for a pass in the air, dive at a
+    // runner who's close, or switch to the defender nearest the ball
     if (pr.has("action") && c.state === "ok") {
+      const h = this.ball.holder;
       if (this.ball.st === "air" && this.ball.pass?.kind === "pass") this.startMove(c, "jump");
-      else if (this.ball.holder && this.ball.holder.team !== c.team) this.startMove(c, "dive");
+      else if (h && h.team !== c.team) {
+        if (dist(c.x, c.z, h.x, h.z) < 3.5) this.startMove(c, "dive");
+        else this.switchToBall();
+      }
     }
     if (pr.has("stiff") && c.state === "ok" && this.ball.holder && this.ball.holder.team !== c.team) {
       const h = this.ball.holder;
       if (dist(c.x, c.z, h.x, h.z) < 2.6) { c.hitStick = true; this.startMove(c, "dive", 0, true); }
     }
+  },
+
+  // Give the user the defender best placed to get to the ball.
+  switchToBall() {
+    const c = this.controlled;
+    const target = this.ball.holder || this.ball;
+    let best = null, bd = 1e9;
+    for (const b of this.teamBodies(this.userTeam)) {
+      if (b.state === "down" || b === c) continue;
+      const d = dist(b.x, b.z, target.x, target.z) + (b.engaged ? 3 : 0);
+      if (d < bd) { bd = d; best = b; }
+    }
+    if (best && (!c || bd < dist(c.x, c.z, target.x, target.z) + (c.engaged ? 3 : 0))) { this.setControl(best); this.emit({ t: "switch" }); }
+  },
+
+  // The player the mouse clicked on, if he's on this team.
+  clickedPlayer(ms, team) {
+    if (!ms) return null;
+    const b = ms.pick >= 0 ? this.bodies[ms.pick] : null;
+    if (b && b.team === team && b.state !== "down") return b;
+    return ms.x != null ? this.playerNear(ms.x, ms.z, team, 2.2) : null;
+  },
+
+  playerNear(x, z, team, max) {
+    let best = null, bd = max;
+    for (const b of this.teamBodies(team)) {
+      if (b.state === "down") continue;
+      const d = dist(b.x, b.z, x, z);
+      if (d < bd) { bd = d; best = b; }
+    }
+    return best;
   },
 
   ballTeam() {
@@ -273,12 +328,18 @@ export const SIM = {
     if (!c || this.userTeam < 0) return;
     const P = this.play;
     const inp = this.input;
-    const has = Math.hypot(inp.mx, inp.mz) > 0.12;
-    const sprinting = inp.sprint && c.burst > 0.04;
+    let mx = inp.mx, mz = inp.mz, sprint = inp.sprint;
+    // mouse: hold the button to run at the pointer (full speed when it's far)
+    if (Math.hypot(mx, mz) <= 0.12 && inp.mouse?.held && !this.mouseThrow && inp.mouse.x != null) {
+      const dx = inp.mouse.x - c.x, dz = inp.mouse.z - c.z, d = Math.hypot(dx, dz);
+      if (d > 0.6) { mx = dx / d; mz = dz / d; sprint = sprint || d > 6; }
+    }
+    const has = Math.hypot(mx, mz) > 0.12;
+    const sprinting = sprint && c.burst > 0.04;
     c.inputThisFrame = has;
     if (has) {
       const sp = c.maxSpd * (sprinting ? 1.0 : 0.86);
-      c.desX = inp.mx * sp; c.desZ = inp.mz * sp;
+      c.desX = mx * sp; c.desZ = mz * sp;
       c.userDriven = true;
       c.autoRun = false;
       if (c.role?.type === "qb") c.role.dropDone = true;
@@ -299,6 +360,7 @@ export const SIM = {
   moveBodies(dt) {
     for (const b of this.bodies) {
       if (b.engaged) { b.anim = "block"; continue; }
+      b.anim = "";
       if (b.state === "down") { b.vx *= 0.8; b.vz *= 0.8; b.x += b.vx * dt; b.z += b.vz * dt; continue; }
       let max = b.maxSpd;
       if (b.ctrl && b.inputThisFrame) max *= b.sprinting ? 1 : 0.86;
@@ -1120,6 +1182,8 @@ export const SIM = {
   onNewCarrier(b, how) {
     const P = this.play;
     P.carrier = b;
+    // your defense: jump to the defender nearest a new runner
+    if (this.autoSwitch && this.userTeam >= 0 && b.team !== this.userTeam && how === "handoff") this.pendingAutoSwitch = true;
     const runPlay = how === "handoff";
     if (b === P.passer && how !== "recover") { /* QB scramble handled by checkCarrier */ }
     if (how === "catch" || how === "int" || how === "kick" || how === "recover" || how === "handoff") {
@@ -1301,8 +1365,9 @@ export const SIM = {
     }
     // touchdown: ball breaks the plane
     if (this.yfog(c.team, c.z + f * 0.35) >= 100 && Math.abs(c.x) <= HALF_W) {
-      c.state = "celebrate"; c.stT = 3;
       this.endPlay({ kind: "td", team: c.team, z: c.z, x: c.x, text: this.describe("td", c) });
+      // no celebrating a touchdown a flag took away
+      if (this.play.tdScored) { c.state = "celebrate"; c.stT = 3; }
       return;
     }
     // out of bounds

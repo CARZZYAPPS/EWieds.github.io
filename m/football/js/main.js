@@ -7,15 +7,20 @@ import { TEAMS, makeTeam, setPlayerSerial } from "./engine/data.js";
 import { fmtClock } from "./engine/util.js";
 import { ROUTE_LABELS } from "./engine/playbook.js";
 import * as S from "./engine/season.js";
-import { loadProfile, saveProfile, recordGame, recordSeasonEvent, saveSeason, setStorage } from "./engine/progress.js";
-import { loadCloudSave, cloudStore, setCloudErrorHandler, isSignedIn } from "./cloud.js";
+import { loadProfile, saveProfile, recordGame, recordSeasonEvent, saveSeason, loadSeason, deleteSeason, setStorage, loadLiveGame, saveLiveGame, clearLiveGame } from "./engine/progress.js";
+import { loadCloudSave, cloudStore, setCloudErrorHandler, setBeforeHide, isSignedIn } from "./cloud.js";
 import { Hud } from "./ui/hud.js";
+import { deleteLogos, uploadedLogoOf } from "./logo-upload.js";
+import { loadLogoImage } from "./render/logos.js";
 import { Screens } from "./ui/screens.js";
 import { h, toast } from "./ui/dom.js";
 import { svg } from "./ui/icons.js";
 
 const PAD_TO_KEY = { up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight", action: "Enter", pause: "Escape", switch: "KeyE", cycle: "KeyQ", spin: "Escape" };
 const REPLAY_MAX = 60 * 14;
+
+// how often (ms) a season game in progress is saved while it's being played
+const LIVE_SAVE_EVERY = 5000;
 
 class App {
   constructor() {
@@ -59,6 +64,7 @@ class App {
     this.audio.setVolume(st.volume);
     this.renderer.setQuality({ shadows: st.shadows, quality: st.quality });
     if (this.mode === "game") this.renderer.setCameraMode(st.camera);
+    this.renderer.setCustomCamera({ h: st.camHeight, d: st.camDist, a: st.camAngle });
   }
 
   // ---------------------------------------------------------------- attract mode (CPU vs CPU behind the menus)
@@ -83,6 +89,8 @@ class App {
     this.match = new Match({
       home: cfg.home, away: cfg.away, user: cfg.user, difficulty: cfg.difficulty, qtrMin: cfg.qtrMin,
       weather: cfg.weather, night: cfg.time === "night", playoff: !!cfg.playoff, coachLevel: this.profile.level,
+      // season playoff games and the championship (quick games also play playoff overtime rules)
+      postseason: cfg.mode === "season" && !!cfg.playoff,
     });
     this.renderer.build({ home: cfg.home, away: cfg.away, weather: cfg.weather, time: cfg.time, fieldStyle: st.fieldStyle, ballFx: st.ballFx, shadows: st.shadows });
     this.renderer.setCameraMode(st.camera);
@@ -100,36 +108,99 @@ class App {
     this.input.clear();
     this.audio.ensure();
     this.audio.cheer(0.7);
+    this.liveSavedAt = 0;
+    let midPlay = false;
+    if (cfg.resume) {
+      try {
+        this.match.restore(cfg.resume);
+        const ph = this.match.phase;
+        midPlay = ph === "live" || ph === "whistle" || (ph === "presnap" && this.match.play?.kind !== "kickoff");
+      } catch (err) { console.error("Couldn't resume the saved game.", err); }
+    }
+    if (cfg.mode === "season") this.saveLive();
     const T = this.match.teams;
     this.hud.banner({ text: `${T[1].def.name} at ${T[0].def.name}`, sub: `${cfg.mode === "season" ? (cfg.playoff ? "Playoffs" : S.weekLabel(this.league)) : "Quick Game"} · ${cfg.weather === "clear" ? "Clear skies" : cfg.weather} · ${cfg.time}`, kind: "info", dur: 3 });
+    // Picking up in the middle of a play: start paused so the player can get ready.
+    if (midPlay) this.pause();
   }
 
   rematch() {
     const c = this.gameCfg;
     if (!c) return;
     // fresh copies of the teams so energy and injuries reset
-    const fresh = (t) => makeTeam(TEAMS.find((d) => d.id === t.id));
+    const fresh = (t) => { const d = TEAMS.find((x) => x.id === t.id); return d ? makeTeam(d) : t; };
     this.startMatch({ ...c, home: fresh(c.home), away: fresh(c.away) });
   }
 
   // ---------------------------------------------------------------- season flow
   openSeason(L, isNew = false) {
     this.league = L;
+    S.refreshLeagueTeams(L);
+    // uploaded team logos: redraw the hub once they've loaded
+    for (const T of L.teams) {
+      const url = uploadedLogoOf(T);
+      if (url) loadLogoImage(url).then((ok) => { if (ok && this.league === L && this.screens.cur === "hub") this.screens.show("hub"); });
+    }
     let n = 0;
     for (const t of L.teams) n += t.roster.length;
     setPlayerSerial(100000 + n * 7 + L.year * 1000);
     if (isNew) { this.lastResults = null; this.screens.hubTab = "overview"; }
+    if (isNew) clearLiveGame();
     this.saveLeague();
     this.screens.show("hub");
   }
 
+  // Deletes the saved season (and any season game in progress) for good.
+  deleteLeague() {
+    const L = this.league || loadSeason();
+    if (L) deleteLogos(uploadedLogoOf(S.teamById(L, L.userTeam)));
+    deleteSeason();
+    this.league = null;
+    this.lastResults = null;
+    this.gameCfg = null;
+    this.screens.hubTab = "overview";
+  }
+
   saveLeague() { if (this.league && !saveSeason(this.league)) toast("Couldn't save your season.", "bad"); }
+
+  // ---- season games can be left and continued another time. The game is
+  // saved as it's played, mid-play included: the last play call, kickoff or
+  // extra point plus every input since (see Match.snapshot). Reloading or
+  // leaving during a bad play doesn't undo it.
+  saveLive(force = true) {
+    const m = this.match, g = this.gameCfg?.game, L = this.league;
+    if (this.mode !== "game" || !m || !g || !L || m.final || this.gameCfg.mode !== "season") return;
+    const now = performance.now();
+    if (!force && now - (this.liveSavedAt || 0) < LIVE_SAVE_EVERY) return;
+    const snap = m.snapshot();
+    if (!snap) return;
+    this.liveSavedAt = now;
+    const c = this.gameCfg;
+    saveLiveGame({ year: L.year, week: L.week, home: g.home, away: g.away, weather: c.weather, time: c.time, snap });
+  }
+
+  // The saved, unfinished season game for this week, if there is one.
+  savedSeasonGame() {
+    const L = this.league, live = loadLiveGame();
+    if (!L || !live) return null;
+    const g = S.userGame(L);
+    if (!g || g.played || live.year !== L.year || live.week !== L.week || g.home !== live.home || g.away !== live.away) return null;
+    return live;
+  }
 
   playSeasonGame() {
     const L = this.league;
     const g = S.userGame(L);
     if (!g) return;
     const home = S.teamById(L, g.home), away = S.teamById(L, g.away);
+    const live = this.savedSeasonGame();
+    if (live) {
+      this.startMatch({
+        mode: "season", home, away, user: g.home === L.userTeam ? 0 : 1, difficulty: L.difficulty, qtrMin: L.qtrMin,
+        weather: live.weather, time: live.time, playoff: L.phase === "playoffs", game: g, resume: live.snap,
+      });
+      return;
+    }
     const r = Math.random();
     const late = L.phase === "playoffs" || L.week >= (L.schedule.length * 0.6);
     const weather = r < 0.5 ? "clear" : r < 0.68 ? "cloudy" : r < 0.83 ? "rain" : r < (late ? 0.95 : 0.88) ? "snow" : "wind";
@@ -141,6 +212,7 @@ class App {
   }
 
   simSeasonGame() {
+    clearLiveGame();
     const L = this.league;
     const g = S.userGame(L);
     S.simWeek(L, true);
@@ -215,10 +287,11 @@ class App {
     if (cfg.mode === "season") {
       const L = this.league;
       const g = cfg.game;
+      clearLiveGame();
       S.recordUserGame(L, g, m);
       const u = m.userTeam;
       const won = m.winner === u;
-      if (L.phase === "playoffs") subtitle = won ? (g.final ? "CHAMPIONS!" : "On to the CFL Championship!") : "Your playoff run is over.";
+      if (L.phase === "playoffs") subtitle = won ? (g.final ? "CHAMPIONS!" : "On to the Carzzy Cup!") : "Your playoff run is over.";
       const extra = this.completeWeek();
       rewards.items.push(...extra.items);
       rewards.levelUps.push(...extra.levelUps);
@@ -238,6 +311,7 @@ class App {
   }
 
   quitGame() {
+    this.saveLive();
     this.hud.hide();
     this.paused = false;
     const cfg = this.gameCfg;
@@ -265,13 +339,31 @@ class App {
     else if (this.hud.pc) this.hud.pc.renderFoot();
   }
 
+  // The player under the pointer (his body or the number badge over his head), or -1.
+  pickPlayer(sx, sy) {
+    const m = this.match;
+    if (!m) return -1;
+    const r = this.renderer.canvas.getBoundingClientRect();
+    let best = -1, bd = 46;
+    m.bodies.forEach((b, i) => {
+      if (!b.rp) return;
+      for (const y of [0.4, 1.2, 2.85]) {
+        const p = this.renderer.project(b.x, y, b.z);
+        if (!p.vis) continue;
+        const d = Math.hypot(p.x + r.left - sx, p.y + r.top - sy);
+        if (d < bd) { bd = d; best = i; }
+      }
+    });
+    return best;
+  }
+
   cycleCamera() {
-    const modes = ["behind", "broadcast", "high"];
+    const modes = ["behind", "broadcast", "high", "custom"];
     const st = this.settings;
     st.camera = modes[(modes.indexOf(st.camera) + 1) % modes.length];
     this.renderer.setCameraMode(st.camera);
     saveProfile(this.profile);
-    toast(`Camera: ${st.camera === "behind" ? "Behind the play" : st.camera === "broadcast" ? "Broadcast" : "All-22 high"}`);
+    toast(`Camera: ${{ behind: "Behind the play", broadcast: "Broadcast", high: "All-22 high", custom: "Custom (set it up in Settings)" }[st.camera]}`);
   }
 
   pause() {
@@ -297,7 +389,7 @@ class App {
       { label: "Resume", fn: () => this.resume() },
       { label: "Controls", fn: () => this.showHelpModal() },
       { label: "Settings", fn: () => this.showSettingsModal() },
-      { label: cfg.mode === "season" ? "Quit game" : "Quit to menu", sub: cfg.mode === "season" ? "Game stays unplayed" : "", fn: () => this.quitGame() },
+      { label: cfg.mode === "season" ? "Save and quit" : "Quit to menu", sub: cfg.mode === "season" ? "Continue this game another time" : "", fn: () => this.quitGame() },
     ], { kind: "pause" });
     this.hud.modal.onEsc = () => this.resume();
     this.prompt = "pause";
@@ -424,6 +516,7 @@ class App {
         case "hit": A.hit(e.power); if (e.power >= 0.85) R.shake(0.5 * e.power); break;
         case "kick": A.kick(); break;
         case "whistle": A.whistle(); break;
+        case "phase": if (this.gameCfg?.mode === "season") this.saveLive(); break;
         case "timeout": A.whistle(); break;
         case "flag": A.flag(); break;
         case "doink": A.doink(); break;
@@ -491,6 +584,10 @@ class App {
     const P = m?.play;
     const passMode = this.mode === "game" && P && m.phase === "live" && P.passer && P.passer.team === m.userTeam && P.passer.hasBall && !P.thrown && !P.crossedLOS;
     const inp = this.input.poll({ basis, passMode });
+    if (inp.mouse) {
+      const g = this.renderer.groundPoint(inp.mouse.sx, inp.mouse.sy);
+      inp.mouse = g ? { x: g.x, z: g.z, held: inp.mouse.held, clicked: inp.mouse.clicked, pick: this.pickPlayer(inp.mouse.sx, inp.mouse.sy) } : null;
+    }
     // gamepad: navigate menus and overlays
     if (this.input.usingPad && inp.pressed.size) {
       const overlayOpen = this.mode !== "game" || this.paused || this.hud.pc || this.hud.modal;
@@ -515,10 +612,15 @@ class App {
         if (this.pendingSwitch && m.phase === "live") { this.heldPresses.add("switch"); this.pendingSwitch = false; }
         this.acc += dt;
         let steps = 0;
-        const quiet = { ...live, pressed: new Set() };
+        m.autoSwitch = !!this.settings.autoSwitch;
+        if (live.mouse?.clicked) this.heldClick = true;
+        const quiet = { ...live, pressed: new Set(), mouse: live.mouse ? { ...live.mouse, clicked: false } : null };
         while (this.acc >= STEP && steps < 8) {
           let stepInput = quiet;
-          if (steps === 0) { stepInput = { ...live, pressed: new Set(this.heldPresses) }; this.heldPresses.clear(); }
+          if (steps === 0) {
+            stepInput = { ...live, pressed: new Set(this.heldPresses), mouse: live.mouse ? { ...live.mouse, clicked: !!this.heldClick } : this.heldClick ? { held: false, clicked: true, pick: -1, x: 0, z: 0 } : null };
+            this.heldPresses.clear(); this.heldClick = false;
+          }
           m.update(STEP, stepInput);
           this.acc -= STEP;
           steps++;
@@ -527,23 +629,29 @@ class App {
         }
         if (steps >= 8) this.acc = 0;
         this.handleEvents(m.drainEvents());
+        this.saveLive(false);
         this.managePrompts();
         if (m.phase === "final") {
           if (this.endAt == null) {
             this.endAt = now + 3800;
             if (m.winner >= 0) { this.renderer.celebrate(m.winner, 0); this.audio.cheer(1); }
-          } else if (now >= this.endAt) this.finishGame();
+          } else if (now >= this.endAt) {
+            // a playoff win: let the Gatorade shower finish first (but not forever)
+            const g = m.gatorade;
+            if (!g || g.t >= 3 || now >= this.endAt + 9000) this.finishGame();
+          }
         }
       }
     } else if (m) {
       // attract mode / postgame backdrop
-      if (this.mode === "menu") {
+      if (this.mode === "menu" || (this.mode === "post" && m.phase === "final")) {
+        // the postgame screen keeps the celebration going behind it
         this.acc += dt;
         let steps = 0;
         while (this.acc >= STEP && steps < 6) { m.update(STEP, EMPTY_INPUT); this.acc -= STEP; steps++; }
         if (steps >= 6) this.acc = 0;
         this.handleEvents(m.drainEvents());
-        if (m.final && m.phaseT > 4) this.startAttract();
+        if (this.mode === "menu" && m.final && m.phaseT > 4) this.startAttract();
       }
     }
     const view = {
@@ -585,6 +693,7 @@ setCloudErrorHandler((why) => toast(
     : why === "too-big" ? "Your season is too big to save." : "Couldn't save your progress. Check your connection.", "bad"));
 await loadCloudSave();
 setStorage(cloudStore);
+setBeforeHide(() => window.carzzyFootball?.saveLive());
 
 try {
   window.carzzyFootball = new App();
